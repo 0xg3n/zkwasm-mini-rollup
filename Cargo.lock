@@ -884,6 +884,7 @@ version = "0.1.0"
 dependencies = [
  "actix-rt",
  "actix-web",
+ "anyhow",
  "clap",
  "ff 0.12.1",
  "hex",
@@ -891,6 +892,7 @@ dependencies = [
  "jsonrpc-v2",
  "lazy_static",
  "num-bigint 0.4.5",
+ "once_cell",
  "serde",
  "serde_json",
  "subtle",

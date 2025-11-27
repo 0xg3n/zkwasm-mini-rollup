@@ -2,22 +2,45 @@
 import initBootstrap, * as bootstrap from "./bootstrap/bootstrap.js";
 import initApplication, * as application from "./application/application.js";
 import { test_merkle_db_service } from "./test.js";
-import { verifySign, LeHexBN, sign, PlayerConvention, ZKWasmAppRpc, createCommand } from "zkwasm-minirollup-rpc";
-import { Queue, Worker, Job } from 'bullmq';
-import IORedis from 'ioredis';
-import express, {Express} from 'express';
-import { submitProofWithRetry, has_uncomplete_task, TxWitness, get_latest_proof, has_task } from "./prover.js";
+import {
+  verifySign,
+  LeHexBN,
+  sign,
+  PlayerConvention,
+  ZKWasmAppRpc,
+  createCommand,
+} from "zkwasm-minirollup-rpc";
+import { Queue, Worker, Job } from "bullmq";
+import IORedis from "ioredis";
+import express, { Express } from "express";
+import {
+  submitProofWithRetry,
+  has_uncomplete_task,
+  TxWitness,
+  get_latest_proof,
+  has_task,
+} from "./prover.js";
 import { ensureIndexes } from "./commit.js";
 import cors from "cors";
-import { get_mongoose_db, modelBundle, modelJob, modelRand, get_service_port, get_server_admin_key, modelTx, get_contract_addr, get_chain_id } from "./config.js";
+import {
+  get_mongoose_db,
+  modelBundle,
+  modelJob,
+  modelRand,
+  get_service_port,
+  get_server_admin_key,
+  modelTx,
+  get_contract_addr,
+  get_chain_id,
+} from "./config.js";
 import { getMerkleArray } from "./contract.js";
 import { ZkWasmUtil } from "zkwasm-service-helper";
-import dotenv from 'dotenv';
-import mongoose from 'mongoose';
-import {hexStringToMerkleRoot, merkleRootToBeHexString} from "./lib.js";
-import {sha256} from "ethers";
-import {TxStateManager} from "./commit.js";
-import {queryAccounts, storeAccount} from "./account.js";
+import dotenv from "dotenv";
+import mongoose from "mongoose";
+import { hexStringToMerkleRoot, merkleRootToBeHexString } from "./lib.js";
+import { sha256 } from "ethers";
+import { TxStateManager } from "./commit.js";
+import { queryAccounts, storeAccount } from "./account.js";
 
 // Load environment variables from .env file
 dotenv.config();
@@ -25,7 +48,7 @@ dotenv.config();
 let deploymode = false;
 let remote = false;
 let migrate = false;
-let redisHost = 'localhost';
+let redisHost = "localhost";
 
 //if md5 is invalid, this will throw an error; if unspecified, this will return false
 let hasTask = await has_task();
@@ -42,7 +65,7 @@ if (hasTask) {
 if (!hasTask && contractAddr != "unspecified") {
   try {
     let merkleRoot = await getMerkleArray();
-    console.log('migrate merkle root:', merkleRoot);
+    console.log("migrate merkle root:", merkleRoot);
     migrate = true;
   } catch (e) {
     console.log(e);
@@ -65,12 +88,21 @@ let transactions_witness = new Array();
 
 let snapshot = JSON.parse("{}");
 
-function randByte()  {
+function randByte() {
   return Math.floor(Math.random() * 0xff);
 }
 
 async function generateRandomSeed() {
-  let randSeed = [randByte(), randByte(), randByte(), randByte(), randByte(), randByte(), randByte(), randByte()];
+  let randSeed = [
+    randByte(),
+    randByte(),
+    randByte(),
+    randByte(),
+    randByte(),
+    randByte(),
+    randByte(),
+    randByte(),
+  ];
   let sha = sha256(new Uint8Array(randSeed));
   const mask64 = BigInt("0xFFFFFFFFFFFFFFFF");
   const shaCommitment = BigInt(sha) & mask64;
@@ -84,15 +116,20 @@ async function generateRandomSeed() {
     return shaCommitment;
   } catch (e) {
     console.log("Generating random seed error!");
-    process.exit(1)
+    process.exit(1);
   }
 }
 
 export class Service {
   worker: null | Worker;
   queue: null | Queue;
+  proofQueue: null | Queue;
   txCallback: (arg: TxWitness, events: BigUint64Array) => Promise<void>;
-  txBatched: (arg: TxWitness[], preMerkleHexRoot: string, postMerkleRoot: string ) => Promise<void>;
+  txBatched: (
+    arg: TxWitness[],
+    preMerkleHexRoot: string,
+    postMerkleRoot: string
+  ) => Promise<void>;
   playerIndexer: (arg: any) => number;
   registerAPICallback: (app: Express) => void;
   merkleRoot: BigUint64Array;
@@ -100,15 +137,31 @@ export class Service {
   preMerkleRoot: BigUint64Array | null;
   txManager: TxStateManager;
   blocklist: Map<string, number>;
+  pendingTxs: TxWitness[];
+  flushTimer: NodeJS.Timeout | null;
 
   constructor(
-      cb: (arg: TxWitness, events: BigUint64Array) => Promise<void> = async (arg: TxWitness, events: BigUint64Array) => {},
-      txBatched: (arg: TxWitness[], merkleHexRoot: string, postMerkleRoot: string)=> Promise<void> = async (arg: TxWitness[], merkleHexRoot: string, postMerkleRoot: string) => {},
-      registerAPICallback: (app: Express) => void = (app: Express) => {},
-      registerPlayerIndexer: (player: any) => number = (player: any) => {return 0},
+    cb: (arg: TxWitness, events: BigUint64Array) => Promise<void> = async (
+      arg: TxWitness,
+      events: BigUint64Array
+    ) => {},
+    txBatched: (
+      arg: TxWitness[],
+      merkleHexRoot: string,
+      postMerkleRoot: string
+    ) => Promise<void> = async (
+      arg: TxWitness[],
+      merkleHexRoot: string,
+      postMerkleRoot: string
+    ) => {},
+    registerAPICallback: (app: Express) => void = (app: Express) => {},
+    registerPlayerIndexer: (player: any) => number = (player: any) => {
+      return 0;
+    }
   ) {
     this.worker = null;
     this.queue = null;
+    this.proofQueue = null;
     this.txCallback = cb;
     this.txBatched = txBatched;
     this.registerAPICallback = registerAPICallback;
@@ -121,8 +174,12 @@ export class Service {
     ]);
     this.bundleIndex = 0;
     this.preMerkleRoot = null;
-    this.txManager = new TxStateManager(merkleRootToBeHexString(this.merkleRoot));
+    this.txManager = new TxStateManager(
+      merkleRootToBeHexString(this.merkleRoot)
+    );
     this.blocklist = new Map();
+    this.pendingTxs = [];
+    this.flushTimer = null;
   }
 
   async syncToLatestMerkelRoot() {
@@ -130,10 +187,14 @@ export class Service {
     let prevMerkle = null;
     let bundle = await this.findBundleByMerkle(currentMerkle);
     while (bundle != null && bundle.postMerkleRoot != null) {
-      const postMerkle = new BigUint64Array(hexStringToMerkleRoot(bundle.postMerkleRoot));
+      const postMerkle = new BigUint64Array(
+        hexStringToMerkleRoot(bundle.postMerkleRoot)
+      );
       console.log("sync merkle:", currentMerkle, "taskId:", bundle.taskId);
-      bundle = await this.findBundleByMerkle(merkleRootToBeHexString(postMerkle));
-      if(bundle != null) {
+      bundle = await this.findBundleByMerkle(
+        merkleRootToBeHexString(postMerkle)
+      );
+      if (bundle != null) {
         currentMerkle = bundle.merkleRoot;
         prevMerkle = bundle.preMerkleRoot;
         this.bundleIndex += 1;
@@ -142,36 +203,33 @@ export class Service {
     console.log("final merkle:", currentMerkle);
     this.merkleRoot = new BigUint64Array(hexStringToMerkleRoot(currentMerkle));
     if (prevMerkle) {
-      this.preMerkleRoot = new BigUint64Array(hexStringToMerkleRoot(prevMerkle));
-
+      this.preMerkleRoot = new BigUint64Array(
+        hexStringToMerkleRoot(prevMerkle)
+      );
     }
   }
 
   async findBundleByMerkle(merkleHexRoot: string) {
-    const prevBundle = await modelBundle.findOne(
-      {
-        merkleRoot: merkleHexRoot
-      },
-    );
+    const prevBundle = await modelBundle.findOne({
+      merkleRoot: merkleHexRoot,
+    });
     return prevBundle;
   }
 
   async findBundleIndex(merkleRoot: BigUint64Array) {
-      try {
-        const prevBundle = await modelBundle.findOne(
-          {
-            merkleRoot: merkleRootToBeHexString(merkleRoot),
-          },
-        );
-        if (prevBundle != null) {
-          return prevBundle!.bundleIndex;
-        } else {
-          throw Error("BundleNotFound");
-        }
-      } catch (e) {
-        console.log(`fatal: bundle for ${merkleRoot} is not recorded`);
-        process.exit();
+    try {
+      const prevBundle = await modelBundle.findOne({
+        merkleRoot: merkleRootToBeHexString(merkleRoot),
+      });
+      if (prevBundle != null) {
+        return prevBundle!.bundleIndex;
+      } else {
+        throw Error("BundleNotFound");
       }
+    } catch (e) {
+      console.log(`fatal: bundle for ${merkleRoot} is not recorded`);
+      process.exit();
+    }
   }
 
   async trackBundle(taskId: string) {
@@ -181,23 +239,47 @@ export class Service {
       preMerkleRootStr = merkleRootToBeHexString(this.preMerkleRoot);
       console.log("update merkle chain ...", preMerkleRootStr);
       try {
-        const prevBundle = await modelBundle.findOneAndUpdate({
-          merkleRoot: merkleRootToBeHexString(this.preMerkleRoot),
-        }, {
-          postMerkleRoot: merkleRootToBeHexString(this.merkleRoot),
-        }, {});
+        const prevBundle = await modelBundle.findOneAndUpdate(
+          {
+            merkleRoot: merkleRootToBeHexString(this.preMerkleRoot),
+          },
+          {
+            postMerkleRoot: merkleRootToBeHexString(this.merkleRoot),
+          },
+          {}
+        );
         if (this.bundleIndex != prevBundle!.bundleIndex) {
-          console.log(`fatal: bundleIndex does not match: ${this.bundleIndex}, ${prevBundle!.bundleIndex}`);
-          throw Error(`Bundle Index does not match: current index is ${this.bundleIndex}, previous index is ${prevBundle!.bundleIndex}`);
+          console.log(
+            `fatal: bundleIndex does not match: ${this.bundleIndex}, ${
+              prevBundle!.bundleIndex
+            }`
+          );
+          throw Error(
+            `Bundle Index does not match: current index is ${
+              this.bundleIndex
+            }, previous index is ${prevBundle!.bundleIndex}`
+          );
         }
         console.log("merkle chain prev is", prevBundle);
       } catch (e) {
-        console.log(`fatal: can not find bundle for previous MerkleRoot: ${merkleRootToBeHexString(this.preMerkleRoot)}`);
-        throw Error(`fatal: can not find bundle for previous MerkleRoot: ${merkleRootToBeHexString(this.preMerkleRoot)}`);
+        console.log(
+          `fatal: can not find bundle for previous MerkleRoot: ${merkleRootToBeHexString(
+            this.preMerkleRoot
+          )}`
+        );
+        throw Error(
+          `fatal: can not find bundle for previous MerkleRoot: ${merkleRootToBeHexString(
+            this.preMerkleRoot
+          )}`
+        );
       }
     }
     this.bundleIndex += 1;
-    console.log("add transaction bundle:", this.bundleIndex, merkleRootToBeHexString(this.merkleRoot));
+    console.log(
+      "add transaction bundle:",
+      this.bundleIndex,
+      merkleRootToBeHexString(this.merkleRoot)
+    );
     const bundleRecord = new modelBundle({
       merkleRoot: merkleRootToBeHexString(this.merkleRoot),
       preMerkleRoot: preMerkleRootStr,
@@ -206,17 +288,22 @@ export class Service {
     });
     try {
       await bundleRecord.save();
-      console.log(`task recorded with key: ${merkleRootToBeHexString(this.merkleRoot)}`);
-    }
-    catch (e) {
-      let record = await modelBundle.findOneAndUpdate({
-        merkleRoot: merkleRootToBeHexString(this.merkleRoot),
-      }, {
-        taskId: taskId,
-        postMerkleRoot: "",
-        preMerkleRoot: preMerkleRootStr,
-        bundleIndex: this.bundleIndex,
-      }, {});
+      console.log(
+        `task recorded with key: ${merkleRootToBeHexString(this.merkleRoot)}`
+      );
+    } catch (e) {
+      let record = await modelBundle.findOneAndUpdate(
+        {
+          merkleRoot: merkleRootToBeHexString(this.merkleRoot),
+        },
+        {
+          taskId: taskId,
+          postMerkleRoot: "",
+          preMerkleRoot: preMerkleRootStr,
+          bundleIndex: this.bundleIndex,
+        },
+        {}
+      );
       console.log("fatal: conflict db merkle");
       // TODO: do we need to trim the corrputed branch?
       console.log(record);
@@ -225,8 +312,12 @@ export class Service {
     return bundleRecord;
   }
 
-
-  async install_transactions(tx: TxWitness, jobid: string | undefined, events: BigUint64Array, isReplay = false) {
+  async install_transactions(
+    tx: TxWitness,
+    jobid: string | undefined,
+    events: BigUint64Array,
+    isReplay = false
+  ) {
     // const installStartTime = Date.now();
     console.log("installing transaction into rollup ...");
     transactions_witness.push(tx);
@@ -236,23 +327,34 @@ export class Service {
     // const insertEnd = Date.now();
     // console.log(`[${new Date().toISOString()}] insertTxIntoCommit took: ${insertEnd - insertStart}ms, handled: ${handled}`);
     if (handled == false) {
-        // const callbackStart = Date.now();
-        await this.txCallback(tx, events);
-        // const callbackEnd = Date.now();
-        // console.log(`[${new Date().toISOString()}] txCallback took: ${callbackEnd - callbackStart}ms`);
+      // const callbackStart = Date.now();
+      await this.txCallback(tx, events);
+      // const callbackEnd = Date.now();
+      // console.log(`[${new Date().toISOString()}] txCallback took: ${callbackEnd - callbackStart}ms`);
     }
     // }
-    snapshot = JSON.parse(application.snapshot());
-    console.log("transaction installed, rollup pool length is:", transactions_witness.length);
-    try {
-      // const saveStart = Date.now();
-      const txRecord = new modelTx(tx);
-      await txRecord.save();
-      // const saveEnd = Date.now();
-      // console.log(`[${new Date().toISOString()}] txRecord.save took: ${saveEnd - saveStart}ms`);
-    } catch (e) {
-      console.log("fatal: store tx failed ... process will terminate");
+
+    this.pendingTxs.push(tx);
+    if (!this.flushTimer) {
+      this.flushTimer = setTimeout(async () => {
+        const docs = this.pendingTxs.splice(0);
+        if (docs.length > 0) {
+          try {
+            await modelTx.insertMany(docs, { ordered: false });
+          } catch (e) {
+            console.log("fatal: batch store tx failed ...", e);
+          }
+          snapshot = JSON.parse(application.snapshot());
+        }
+        this.flushTimer = null;
+      }, 200);
     }
+
+    console.log(
+      "transaction installed, rollup pool length is:",
+      transactions_witness.length
+    );
+
     if (application.preempt()) {
       // const preemptStart = Date.now();
       console.log("rollup reach its preemption point, generating proof:");
@@ -260,24 +362,45 @@ export class Service {
       // const finalizeEnd = Date.now();
       // console.log(`[${new Date().toISOString()}] application.finalize took: ${finalizeEnd - preemptStart}ms`);
       console.log("txdata is:", txdata);
-      let task_id = null;
 
-      // TODO: store a bundle before we fail
-      // let bundle = await this.trackBundle('');
-      if (deploymode) {
-        try {
-          task_id = await submitProofWithRetry(this.merkleRoot, transactions_witness, txdata);
-        } catch (e) {
-          console.log(e);
-          process.exit(1); // this should never happen and we stop the whole process
-        }
+      // Take a copy of current witness batch before clearing
+      const batch = transactions_witness.slice();
+
+      if (deploymode && this.proofQueue) {
+        // enqueue proof task; proof will be submitted asynchronously
+        await this.proofQueue.add("bundle-ready", {
+          preRoot: merkleRootToBeHexString(this.merkleRoot),
+          witnesses: batch,
+          txdata,
+        });
       }
-      try {
-        console.log("proving task submitted at:", task_id);
-        console.log("tracking task in db current ...", merkleRootToBeHexString(this.merkleRoot));
 
-        // const trackStart = Date.now();
-        await this.trackBundle(task_id);
+      // let task_id = null;
+
+      // // TODO: store a bundle before we fail
+      // // let bundle = await this.trackBundle('');
+      // if (deploymode) {
+      //   try {
+      //     task_id = await submitProofWithRetry(
+      //       this.merkleRoot,
+      //       transactions_witness,
+      //       txdata
+      //     );
+      //   } catch (e) {
+      //     console.log(e);
+      //     process.exit(1); // this should never happen and we stop the whole process
+      //   }
+      // }
+      try {
+        // console.log("proving task submitted at:", task_id);
+        // console.log(
+        //   "tracking task in db current ...",
+        //   merkleRootToBeHexString(this.merkleRoot)
+        // );
+
+        // // const trackStart = Date.now();
+        // await this.trackBundle(task_id);
+
         // const trackEnd = Date.now();
         // console.log(`[${new Date().toISOString()}] trackBundle took: ${trackEnd - trackStart}ms`);
 
@@ -288,19 +411,23 @@ export class Service {
         // need to update merkle_root as the input of next proof
         this.merkleRoot = application.query_root();
 
-
         // record all the txs externally so that the external db can preserve a snap shot
         // const batchStart = Date.now();
-        await this.txBatched(transactions_witness, merkleRootToBeHexString(this.preMerkleRoot), merkleRootToBeHexString(this.merkleRoot));
+        await this.txBatched(
+          batch,
+          merkleRootToBeHexString(this.preMerkleRoot),
+          merkleRootToBeHexString(this.merkleRoot)
+        );
         // const batchEnd = Date.now();
         // console.log(`[${new Date().toISOString()}] txBatched took: ${batchEnd - batchStart}ms`);
 
         // reset application here
         console.log("restore root:", this.merkleRoot);
         // const resetStart = Date.now();
-        await (initApplication as any)(bootstrap);
-        application.initialize(this.merkleRoot);
-        await this.txManager.moveToCommit(merkleRootToBeHexString(this.merkleRoot));
+        application.reset_state(this.merkleRoot);
+        await this.txManager.moveToCommit(
+          merkleRootToBeHexString(this.merkleRoot)
+        );
         // const resetEnd = Date.now();
         // console.log(`[${new Date().toISOString()}] Application reset took: ${resetEnd - resetStart}ms`);
       } catch (e) {
@@ -320,39 +447,39 @@ export class Service {
     });
 
     const db = mongoose.connection;
-    db.on('error', () => {
-      console.error('fatal: mongoose connection error ... process will terminate');
+    db.on("error", () => {
+      console.error(
+        "fatal: mongoose connection error ... process will terminate"
+      );
       process.exit(1);
     });
-    db.once('open', () => {
-      console.log('Connected to MongoDB');
+    db.once("open", () => {
+      console.log("Connected to MongoDB");
     });
-    
+
     // Call ensureIndexes after connection is established
     await ensureIndexes();
 
     console.log("connecting redis server:", redisHost);
-    const connection = new IORedis(
-      {
-        host: redisHost,  // Your Redis server host
-        port: 6379,        // Your Redis server port
-        reconnectOnError: (err) => {
-          console.log("reconnect on error", err);
-          return true;
-        },
-        maxRetriesPerRequest: null  // Important: set this to null
-      }
-    );
+    const connection = new IORedis({
+      host: redisHost, // Your Redis server host
+      port: 6379, // Your Redis server port
+      reconnectOnError: (err) => {
+        console.log("reconnect on error", err);
+        return true;
+      },
+      maxRetriesPerRequest: null, // Important: set this to null
+    });
 
-    connection.on('end', () => {
+    connection.on("end", () => {
       console.log("fatal: redis disconnected unexpected ...");
       process.exit(1);
     });
 
-
-
     // bootstrap the application
-    console.log(`bootstrapping ... (deploymode: ${deploymode}, remote: ${remote}, migrate: ${migrate})`);
+    console.log(
+      `bootstrapping ... (deploymode: ${deploymode}, remote: ${remote}, migrate: ${migrate})`
+    );
     await (initBootstrap as any)();
     //console.log(bootstrap);
     console.log("loading wasm application ...");
@@ -368,13 +495,15 @@ export class Service {
       }
       this.merkleRoot = await getMerkleArray();
       console.log("Migrate: updated merkle root", this.merkleRoot);
-    } else if(remote) {
-    //initialize merkle_root based on the latest task
+    } else if (remote) {
+      //initialize merkle_root based on the latest task
       while (true) {
         const hasTasks = await has_uncomplete_task();
         if (hasTasks) {
-          console.log("remote = 1, There are uncompleted tasks. Trying again in 5 second...");
-          await new Promise(resolve => setTimeout(resolve, 5000)); // Sleep for 5 second
+          console.log(
+            "remote = 1, There are uncompleted tasks. Trying again in 5 second..."
+          );
+          await new Promise((resolve) => setTimeout(resolve, 5000)); // Sleep for 5 second
         } else {
           console.log("remote = 1, No incomplete tasks. Proceeding...");
           break; // Exit the loop if there are no incomplete tasks
@@ -407,7 +536,7 @@ export class Service {
     }
 
     console.log("initialize sequener queue ...");
-    const myQueue = new Queue('sequencer', {connection});
+    const myQueue = new Queue("sequencer", { connection });
 
     const waitingCount = await myQueue.getWaitingCount();
     console.log("waiting Count is:", waitingCount, " perform draining ...");
@@ -415,8 +544,26 @@ export class Service {
 
     this.queue = myQueue;
 
-    console.log("initialize application merkle db ...");
+    this.proofQueue = new Queue("bundle-ready", { connection });
+    const proofWorker = new Worker(
+      "bundle-ready",
+      async (job) => {
+        const { preRoot, witnesses, txdata } = job.data as {
+          preRoot: string;
+          witnesses: TxWitness[];
+          txdata: Uint8Array;
+        };
 
+        const merkle = new BigUint64Array(hexStringToMerkleRoot(preRoot));
+        const taskId = await submitProofWithRetry(merkle, witnesses, txdata);
+        console.log("proving task submitted at:", taskId);
+        console.log("tracking task in db current ...", preRoot);
+        await this.trackBundle(taskId);
+      },
+      { connection }
+    );
+
+    console.log("initialize application merkle db ...");
 
     this.txManager.moveToCommit(merkleRootToBeHexString(this.merkleRoot));
     application.initialize(this.merkleRoot);
@@ -428,9 +575,9 @@ export class Service {
     if (application.autotick()) {
       setInterval(async () => {
         try {
-          await myQueue.add('autoJob', {command:0});
+          await myQueue.add("autoJob", { command: 0 });
         } catch (error) {
-          console.error('Error adding automatic job to the queue:', error);
+          console.error("Error adding automatic job to the queue:", error);
           process.exit(1);
         }
       }, 5000); // Change the interval as needed (e.g., 5000ms for every 5 seconds)
@@ -448,128 +595,145 @@ export class Service {
     //     const delayedCount = await myQueue.getDelayedCount();
     //     const completedCount = await myQueue.getCompletedCount();
     //     const failedCount = await myQueue.getFailedCount();
-    //     
+    //
     //     console.log(`[${new Date().toISOString()}] Queue Stats - Waiting: ${waitingCount}, Active: ${activeCount}, Delayed: ${delayedCount}, Completed: ${completedCount}, Failed: ${failedCount}`);
     //   } catch (error) {
     //     console.error('Error getting queue stats:', error);
     //   }
     // }, 2000);
 
-    this.worker = new Worker('sequencer', async job => {
-      // const jobStartTime = Date.now();
-      // console.log(`[${new Date().toISOString()}] Worker started processing job: ${job.name}, id: ${job.id}`);
-      
-      if (job.name == 'autoJob') {
-        // console.log(`[${new Date().toISOString()}] AutoJob tick started`);
-        try {
-          let rand = await generateRandomSeed();
-          let oldSeed = application.randSeed();
-          let seed = 0n;
-          if (oldSeed != 0n) {
-            const randRecord = await modelRand.find({
-              commitment: oldSeed.toString(),
-            });
-            seed = randRecord[0].seed!.readBigInt64LE();
-          };
-          let signature = sign(createCommand(0n, 0n, [seed, rand, 0n, 0n]), get_server_admin_key());
-          //console.log("signautre is", signature);
-          let u64array = signature_to_u64array(signature);
-          application.verify_tx_signature(u64array);
-          // const handleTxStart = Date.now();
-          let txResult = application.handle_tx(u64array);
-          // const handleTxEnd = Date.now();
-          // console.log(`[${new Date().toISOString()}] AutoJob handle_tx took: ${handleTxEnd - handleTxStart}ms`);
-          
-          // const installStart = Date.now();
-          await this.install_transactions(signature, job.id, txResult);
-          // const installEnd = Date.now();
-          // console.log(`[${new Date().toISOString()}] AutoJob install_transactions took: ${installEnd - installStart}ms`);
-        } catch (error) {
-          // const jobEndTime = Date.now();
-          // console.log(`[${new Date().toISOString()}] AutoJob failed after ${jobEndTime - jobStartTime}ms:`, error);
-          console.log("fatal: handling auto tick error, process will terminate.", error);
-          process.exit(1);
-        }
-        // const jobEndTime = Date.now();
-        // console.log(`[${new Date().toISOString()}] AutoJob completed in ${jobEndTime - jobStartTime}ms`);
-      } else if (job.name == 'transaction' || job.name == 'replay') {
-        console.log("handle transaction ...");
-        try {
-          let signature = job.data.value;
-          let u64array = signature_to_u64array(signature);
-          //console.log("tx data", signature);
-          application.verify_tx_signature(u64array);
-          // const handleTxStart = Date.now();
-          let txResult = application.handle_tx(u64array);
-          // const handleTxEnd = Date.now();
-          // console.log(`[${new Date().toISOString()}] ${job.name} handle_tx took: ${handleTxEnd - handleTxStart}ms`);
-          
-          let errorCode = txResult[0];
-          if (errorCode == 0n) {
-            // make sure install transaction will succeed
+    this.worker = new Worker(
+      "sequencer",
+      async (job) => {
+        // const jobStartTime = Date.now();
+        // console.log(`[${new Date().toISOString()}] Worker started processing job: ${job.name}, id: ${job.id}`);
+
+        if (job.name == "autoJob") {
+          // console.log(`[${new Date().toISOString()}] AutoJob tick started`);
+          try {
+            let rand = await generateRandomSeed();
+            let oldSeed = application.randSeed();
+            let seed = 0n;
+            if (oldSeed != 0n) {
+              const randRecord = await modelRand.find({
+                commitment: oldSeed.toString(),
+              });
+              seed = randRecord[0].seed!.readBigInt64LE();
+            }
+            let signature = sign(
+              createCommand(0n, 0n, [seed, rand, 0n, 0n]),
+              get_server_admin_key()
+            );
+            //console.log("signautre is", signature);
+            let u64array = signature_to_u64array(signature);
+            application.verify_tx_signature(u64array);
+            // const handleTxStart = Date.now();
+            let txResult = application.handle_tx(u64array);
+            // const handleTxEnd = Date.now();
+            // console.log(`[${new Date().toISOString()}] AutoJob handle_tx took: ${handleTxEnd - handleTxStart}ms`);
+
             // const installStart = Date.now();
-            await this.install_transactions(signature, job.id, txResult, job.name=='replay');
+            await this.install_transactions(signature, job.id, txResult);
             // const installEnd = Date.now();
-            // console.log(`[${new Date().toISOString()}] ${job.name} install_transactions took: ${installEnd - installStart}ms`);
-            try {
-              // If this is the first time of running this tx, the store should work.
-              // If the store does not work (jobId conflict) then either there is a jobid
-              // conflict error in transaction mode or this is the second time running this
-              // transcation thus should in replay mode.
-              if (job.name != 'replay') {
+            // console.log(`[${new Date().toISOString()}] AutoJob install_transactions took: ${installEnd - installStart}ms`);
+          } catch (error) {
+            // const jobEndTime = Date.now();
+            // console.log(`[${new Date().toISOString()}] AutoJob failed after ${jobEndTime - jobStartTime}ms:`, error);
+            console.log(
+              "fatal: handling auto tick error, process will terminate.",
+              error
+            );
+            process.exit(1);
+          }
+          // const jobEndTime = Date.now();
+          // console.log(`[${new Date().toISOString()}] AutoJob completed in ${jobEndTime - jobStartTime}ms`);
+        } else if (job.name == "transaction" || job.name == "replay") {
+          console.log("handle transaction ...");
+          try {
+            let signature = job.data.value;
+            let u64array = signature_to_u64array(signature);
+            //console.log("tx data", signature);
+            application.verify_tx_signature(u64array);
+            // const handleTxStart = Date.now();
+            let txResult = application.handle_tx(u64array);
+            // const handleTxEnd = Date.now();
+            // console.log(`[${new Date().toISOString()}] ${job.name} handle_tx took: ${handleTxEnd - handleTxStart}ms`);
+
+            let errorCode = txResult[0];
+            if (errorCode == 0n) {
+              // make sure install transaction will succeed
+              // const installStart = Date.now();
+              await this.install_transactions(
+                signature,
+                job.id,
+                txResult,
+                job.name == "replay"
+              );
+              // const installEnd = Date.now();
+              // console.log(`[${new Date().toISOString()}] ${job.name} install_transactions took: ${installEnd - installStart}ms`);
+              try {
+                // If this is the first time of running this tx, the store should work.
+                // If the store does not work (jobId conflict) then either there is a jobid
+                // conflict error in transaction mode or this is the second time running this
+                // transcation thus should in replay mode.
+                if (job.name != "replay") {
                   const jobRecord = new modelJob({
                     jobId: signature.hash + signature.pkx,
                     message: signature.message,
                     result: "succeed",
                   });
                   await jobRecord.save();
+                }
+              } catch (e) {
+                if (job.name != "replay") {
+                  // if in replay mode, the tx can not been stored twice thus the error is expected
+                  console.log("Error: store transaction job error");
+                  throw e;
+                }
               }
-            } catch (e) {
-              if (job.name != 'replay') {
-                // if in replay mode, the tx can not been stored twice thus the error is expected
-                console.log("Error: store transaction job error");
-                throw e
-              }
+            } else {
+              let errorMsg = application.decode_error(Number(errorCode));
+              throw Error(errorMsg);
             }
-          } else {
-            let errorMsg = application.decode_error(Number(errorCode));
-            throw Error(errorMsg)
-          }
 
-          // const jobEndTime = Date.now();
-          console.log("done");
-          let player = null;
+            // const jobEndTime = Date.now();
+            console.log("done");
+            let player = null;
 
-          if (job.name != "replay") {
-            // in replay mode we do not need the return value for player
-            const pkx = new LeHexBN(job.data.value.pkx).toU64Array();
-            let jstr = application.get_state(pkx);
-            player = JSON.parse(jstr);
+            if (job.name != "replay") {
+              // in replay mode we do not need the return value for player
+              const pkx = new LeHexBN(job.data.value.pkx).toU64Array();
+              let jstr = application.get_state(pkx);
+              player = JSON.parse(jstr);
+            }
+            let result = {
+              player: player,
+              state: snapshot,
+              bundle: this.txManager.currentUncommitMerkleRoot,
+            };
+            return result;
+          } catch (e) {
+            // const jobEndTime = Date.now();
+            // console.log(`[${new Date().toISOString()}] ${job.name} failed after ${jobEndTime - jobStartTime}ms:`, e);
+            let pkx = job.data.value.pkx;
+            let fc = this.blocklist.get(pkx) || 0;
+            this.blocklist.set(pkx, fc + 1);
+            console.log("error handle_tx", e);
+            throw e;
           }
-          let result = {
-            player: player,
-            state: snapshot,
-            bundle: this.txManager.currentUncommitMerkleRoot,
-          };
-          return result
-        } catch (e) {
-          // const jobEndTime = Date.now();
-          // console.log(`[${new Date().toISOString()}] ${job.name} failed after ${jobEndTime - jobStartTime}ms:`, e);
-          let pkx = job.data.value.pkx;
-          let fc = this.blocklist.get(pkx) || 0;
-          this.blocklist.set(pkx, fc + 1);
-          console.log("error handle_tx", e);
-          throw e
         }
-      }
-    }, {connection});
+      },
+      { connection }
+    );
   }
 
   async serve() {
     // replay uncommitted transactions
     console.log("install bootstrap txs");
-    for (const value of await this.txManager.getTxFromCommit(merkleRootToBeHexString(this.merkleRoot))) {
-      this.queue!.add('replay', { value });
+    for (const value of await this.txManager.getTxFromCommit(
+      merkleRootToBeHexString(this.merkleRoot)
+    )) {
+      this.queue!.add("replay", { value });
     }
     console.log("start express server");
     const app = express();
@@ -578,11 +742,11 @@ export class Service {
     app.use(express.json());
     app.use(cors());
 
-    app.post('/send', async (req, res) => {
+    app.post("/send", async (req, res) => {
       const value = req.body;
       //console.log("value is", value);
       if (!value) {
-        return res.status(400).send('Value is required');
+        return res.status(400).send("Value is required");
       }
 
       try {
@@ -593,51 +757,55 @@ export class Service {
         const sigy = new LeHexBN(value.sigy);
         const sigr = new LeHexBN(value.sigr);
         if (verifySign(hash, pkx, pky, sigx, sigy, sigr) == false) {
-          console.error('Invalid signature:');
-          res.status(500).send('Invalid signature');
+          console.error("Invalid signature:");
+          res.status(500).send("Invalid signature");
         } else {
           const fc = this.blocklist.get(value.pkx) || 0;
           if (fc > 3) {
-            res.status(500).send('This account is blocked for 1 minutes for multiple incorrect arguments');
+            res
+              .status(500)
+              .send(
+                "This account is blocked for 1 minutes for multiple incorrect arguments"
+              );
           } else {
-            const job = await this.queue!.add('transaction', { value });
+            const job = await this.queue!.add("transaction", { value });
             res.status(201).send({
               success: true,
-              jobid: job.id
+              jobid: job.id,
             });
           }
         }
       } catch (error) {
-        console.error('Error adding job to the queue:', error);
-        res.status(500).send('Failed to add job to the queue');
+        console.error("Error adding job to the queue:", error);
+        res.status(500).send("Failed to add job to the queue");
       }
     });
 
-    app.post('/querytx', async (req, res) => {
+    app.post("/querytx", async (req, res) => {
       const value = req.body;
       if (!value) {
-        return res.status(400).send('Value is required');
+        return res.status(400).send("Value is required");
       }
       //console.log("receive query command on: ", value.pkx);
       try {
         const hash = value.hash;
         const pkx = value.pkx;
         let job = await modelJob.findOne({
-            jobId: hash + pkx,
+          jobId: hash + pkx,
         });
         res.status(201).send({
           success: true,
           data: job,
         });
-      } catch(e) {
-        res.status(500).send('Get Tx Info Error');
+      } catch (e) {
+        res.status(500).send("Get Tx Info Error");
       }
     });
 
-    app.post('/query', async (req, res) => {
+    app.post("/query", async (req, res) => {
       const value = req.body;
       if (!value) {
-        return res.status(400).send('Value is required');
+        return res.status(400).send("Value is required");
       }
       //console.log("receive query command on: ", value.pkx);
 
@@ -649,20 +817,19 @@ export class Service {
         let player = JSON.parse(jstr);
         let result = {
           player: player,
-          state: snapshot
-        }
+          state: snapshot,
+        };
         await storeAccount(value.pkx, player, this.playerIndexer);
         res.status(201).send({
           success: true,
           data: JSON.stringify(result),
         });
-
       } catch (error) {
-        res.status(500).send('Get Status Error');
+        res.status(500).send("Get Status Error");
       }
     });
 
-    app.get('/data/players/:start?', async(req:any, res) => {
+    app.get("/data/players/:start?", async (req: any, res) => {
       let start = req.params.start;
       if (Number.isNaN(start)) {
         res.status(201).send({
@@ -678,10 +845,10 @@ export class Service {
       }
     });
 
-    app.get('/data/bundles/:merkleroot?', async(req:any, res) => {
+    app.get("/data/bundles/:merkleroot?", async (req: any, res) => {
       let merkleRootStr = req.params.merkleroot;
       try {
-        if (merkleRootStr == 'latest') {
+        if (merkleRootStr == "latest") {
           merkleRootStr = merkleRootToBeHexString(this.preMerkleRoot!);
         }
         let bundle = await modelBundle.findOne({
@@ -692,36 +859,36 @@ export class Service {
         while (bundle != null && bundles.length < 10) {
           bundles.unshift(bundle);
           bundle = await modelBundle.findOne({
-            merkleRoot: (bundle.preMerkleRoot),
+            merkleRoot: bundle.preMerkleRoot,
           });
         }
         bundle = after;
         const len = bundles.length;
         if (bundle) {
           bundle = await modelBundle.findOne({
-            merkleRoot: (bundle.postMerkleRoot),
+            merkleRoot: bundle.postMerkleRoot,
           });
         }
         while (bundle != null && bundles.length < len + 10) {
           bundles.push(bundle);
           bundle = await modelBundle.findOne({
-            merkleRoot: (bundle.postMerkleRoot),
+            merkleRoot: bundle.postMerkleRoot,
           });
         }
         return res.status(201).json({
           success: true,
-          data: bundles
+          data: bundles,
         });
       } catch (e: any) {
         return res.status(201).json({
           success: false,
           error: e.toString(),
-          data: []
+          data: [],
         });
       }
     });
 
-    app.get('/job/:id', async (req, res) => {
+    app.get("/job/:id", async (req, res) => {
       try {
         let jobId = req.params.id;
         const job = await Job.fromId(this.queue!, jobId);
@@ -729,20 +896,21 @@ export class Service {
       } catch (err) {
         // job not tracked
         console.log(err);
-        res.status(500).json({ message: (err as Error).toString()});
+        res.status(500).json({ message: (err as Error).toString() });
       }
     });
 
-    app.get('/global', async (req, res) => {
+    app.get("/global", async (req, res) => {
       return res.status(201).json(snapshot);
     });
 
-
-    app.get('/prooftask/:root', async (req, res) => {
+    app.get("/prooftask/:root", async (req, res) => {
       try {
         let merkleRootString = req.params.root;
-        let merkleRoot = new BigUint64Array(hexStringToMerkleRoot(merkleRootString));
-        let record = await modelBundle.findOne({ merkleRoot: merkleRoot});
+        let merkleRoot = new BigUint64Array(
+          hexStringToMerkleRoot(merkleRootString)
+        );
+        let record = await modelBundle.findOne({ merkleRoot: merkleRoot });
         if (record) {
           return res.status(201).json(record);
         } else {
@@ -751,21 +919,19 @@ export class Service {
       } catch (err) {
         // job not tracked
         console.log(err);
-        res.status(500).json({ message: (err as Error).toString()});
+        res.status(500).json({ message: (err as Error).toString() });
       }
     });
 
-
-    app.post('/config', async (req, res) => {
+    app.post("/config", async (req, res) => {
       try {
         let jstr = application.get_config();
         res.status(201).send({
           success: true,
-          data: jstr
+          data: jstr,
         });
-
       } catch (error) {
-        res.status(500).send('Get Status Error');
+        res.status(500).send("Get Status Error");
       }
     });
 
@@ -776,18 +942,17 @@ export class Service {
       console.log(`Server is running on http://0.0.0.0:${port}`);
     });
   }
-
 }
 
 function signature_to_u64array(value: any) {
-  const msg = new LeHexBN(value.msg).toU64Array(value.msg.length/16);
+  const msg = new LeHexBN(value.msg).toU64Array(value.msg.length / 16);
   const pkx = new LeHexBN(value.pkx).toU64Array();
   const pky = new LeHexBN(value.pky).toU64Array();
   const sigx = new LeHexBN(value.sigx).toU64Array();
   const sigy = new LeHexBN(value.sigy).toU64Array();
   const sigr = new LeHexBN(value.sigr).toU64Array();
 
-  let u64array = new BigUint64Array(20 + value.msg.length/16);
+  let u64array = new BigUint64Array(20 + value.msg.length / 16);
   u64array.set(pkx, 0);
   u64array.set(pky, 4);
   u64array.set(sigx, 8);

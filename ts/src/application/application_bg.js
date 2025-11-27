@@ -98,6 +98,15 @@ export function get_state(pid) {
 }
 
 /**
+* @param {BigUint64Array} root
+*/
+export function reset_state(root) {
+    const ptr0 = passArray64ToWasm0(root, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    wasm.reset_state(ptr0, len0);
+}
+
+/**
 * @returns {string}
 */
 export function snapshot() {

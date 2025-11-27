@@ -8,7 +8,8 @@ pub mod settlement;
 pub mod event;
 pub mod objects;
 
-use settlement::*;
+// Re-export items that should be part of the public API.
+pub use settlement::*;
 
 pub trait CommonState: Serialize + StorageData + Sized {
     type PlayerData: StorageData + Default + Serialize;

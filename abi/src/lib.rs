@@ -217,6 +217,15 @@ macro_rules! create_zkwasm_apis {
         }
 
         #[wasm_bindgen]
+        pub fn reset_state(root: Vec<u64>) {
+            unsafe {
+                let merkle = zkwasm_rust_sdk::Merkle::load([root[0], root[1], root[2], root[3]]);
+                MERKLE_MAP.merkle = merkle;
+            }
+            State::store();
+        }
+
+        #[wasm_bindgen]
         pub fn snapshot() -> String {
             $S::snapshot()
         }

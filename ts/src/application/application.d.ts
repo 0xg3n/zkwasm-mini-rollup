@@ -11,6 +11,10 @@ export function handle_tx(params: BigUint64Array): BigUint64Array;
 */
 export function get_state(pid: BigUint64Array): string;
 /**
+* @param {BigUint64Array} root
+*/
+export function reset_state(root: BigUint64Array): void;
+/**
 * @returns {string}
 */
 export function snapshot(): string;
@@ -57,5 +61,3 @@ export function verify_tx_signature(inputs: BigUint64Array): void;
 /**
 */
 export function test_merkle(): void;
-
-export default function __wbg_init(): Promise<void>;

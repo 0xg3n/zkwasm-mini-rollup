@@ -1,127 +1,74 @@
-import { __wbg_set_wasm } from "./application_loader.js";
-import fs from "fs";
+let imports = {};
+imports['env'] = require('env');
+let wasm;
 
-let _print_buf = [];
+let cachedInt32Memory0 = null;
 
-function print_result() {
-  // Convert the array of numbers to a string
-  const result = String.fromCharCode(..._print_buf);
-
-  _print_buf = [];
-  console.log("wasmdbg:>>> ",result);
-}
-
-const __wbg_star0 = (env) => {
-  return {
-    ...env,
-    abort: () => {
-      console.error("abort in wasm!");
-      throw new Error("Unsupported wasm api: abort");
-    },
-    require: (b) => {
-      if (!b) {
-        throw new Error("Require failed");
-      } else {
-        //console.log("require check success", b);
-      }
-    },
-    wasm_dbg: (c) => {
-      console.log("wasm_dbg", c);
-    },
-    wasm_trace_size: () => {
-      return 0n;
-    },
-      /**
-     * - Convert the number to a character
-     * - Check if the character is a newline
-     * - Print the accumulated result when encountering a newline
-     * - Append the character to the print buffer
-     */
-    wasm_dbg_char: (data) =>
-    String.fromCharCode(Number(data)) === "\n"
-      ? print_result()
-      : _print_buf.push(Number(data)),
-    wasm_input: () => {
-      console.error("wasm_input should not been called in non-zkwasm mode");
-      throw new Error("Unsupported wasm api: wasm_input");
-    },
-    wasm_output: () => {
-      console.error("wasm_input should not been called in non-zkwasm mode");
-      throw new Error("Unsupported wasm api: wasm_input");
-    },
-  };
-}
-
-async function __wbg_load(module, imports) {
-  if (typeof Response === 'function' && module instanceof Response) {
-    if (typeof WebAssembly.instantiateStreaming === 'function') {
-      try {
-        return await WebAssembly.instantiateStreaming(module, imports);
-      } catch (e) {
-        if (module.headers.get('Content-Type') != 'application/wasm') {
-          console.warn("`WebAssembly.instantiateStreaming` failed because your server does not serve wasm with `application/wasm` MIME type. Falling back to `WebAssembly.instantiate` which is slower. Original error:\n", e);
-        } else {
-          throw e;
-        }
-      }
+function getInt32Memory0() {
+    if (cachedInt32Memory0 === null || cachedInt32Memory0.byteLength === 0) {
+        cachedInt32Memory0 = new Int32Array(wasm.memory.buffer);
     }
+    return cachedInt32Memory0;
+}
 
-    const bytes = await module.arrayBuffer();
-    return await WebAssembly.instantiate(bytes, imports);
-  } else {
-    const instance = await WebAssembly.instantiate(module, imports);
+let cachedBigUint64Memory0 = null;
 
-    if (instance instanceof WebAssembly.Instance) {
-      return { instance, module };
-    } else {
-      return instance;
+function getBigUint64Memory0() {
+    if (cachedBigUint64Memory0 === null || cachedBigUint64Memory0.byteLength === 0) {
+        cachedBigUint64Memory0 = new BigUint64Array(wasm.memory.buffer);
     }
-  }
+    return cachedBigUint64Memory0;
 }
 
-function __wbg_get_imports(env) {
-  const imports = {};
-  imports.wbg = {};
-  imports['env'] = __wbg_star0(env);
-  return imports;
+function getArrayU64FromWasm0(ptr, len) {
+    ptr = ptr >>> 0;
+    return getBigUint64Memory0().subarray(ptr / 8, ptr / 8 + len);
 }
+/**
+* @returns {BigUint64Array}
+*/
+module.exports.query_root = function() {
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+        wasm.query_root(retptr);
+        var r0 = getInt32Memory0()[retptr / 4 + 0];
+        var r1 = getInt32Memory0()[retptr / 4 + 1];
+        var v1 = getArrayU64FromWasm0(r0, r1).slice();
+        wasm.__wbindgen_free(r0, r1 * 8, 8);
+        return v1;
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
+    }
+};
 
-function __wbg_init_memory(imports, maybe_memory) {
+let WASM_VECTOR_LEN = 0;
+
+function passArray64ToWasm0(arg, malloc) {
+    const ptr = malloc(arg.length * 8, 8) >>> 0;
+    getBigUint64Memory0().set(arg, ptr / 8);
+    WASM_VECTOR_LEN = arg.length;
+    return ptr;
 }
+/**
+* @param {BigUint64Array} inputs
+*/
+module.exports.verify_tx_signature = function(inputs) {
+    const ptr0 = passArray64ToWasm0(inputs, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    wasm.verify_tx_signature(ptr0, len0);
+};
 
-let wasm = null;
+/**
+*/
+module.exports.test_merkle = function() {
+    wasm.test_merkle();
+};
 
-function __wbg_finalize_init(instance, module) {
-  wasm = instance.exports;
-  __wbg_init.__wbindgen_wasm_module = module;
-  return wasm;
-}
+const path = require('path').join(__dirname, 'application_bg.wasm');
+const bytes = require('fs').readFileSync(path);
 
-async function __wbg_init(env, input) {
-  if (wasm !== null) {
-    console.log("reloading wasm application");
-  };
+const wasmModule = new WebAssembly.Module(bytes);
+const wasmInstance = new WebAssembly.Instance(wasmModule, imports);
+wasm = wasmInstance.exports;
+module.exports.__wasm = wasm;
 
-  if (typeof input === 'undefined') {
-    input = new URL('application_bg.wasm', import.meta.url);
-  }
-
-  const imports = __wbg_get_imports(env);
-
-  if (typeof input === 'string' || (typeof Request === 'function' && input instanceof Request) || (typeof URL === 'function' && input instanceof URL)) {
-    input = fs.readFileSync(input, function (err) {
-      if (err) {
-        return console.error(err);
-      }
-    });
-  }
-
-  __wbg_init_memory(imports);
-  const { instance, module } = await __wbg_load(await input, imports);
-  let w = __wbg_finalize_init(instance, module);
-  __wbg_set_wasm(w);
-  return wasm;
-}
-
-export default __wbg_init;
-export * from "./application_loader.js";

@@ -1,3 +1,4 @@
+use crate::config::Config;
 use crate::StorageData;
 use crate::MERKLE_MAP;
 use core::slice::IterMut;
@@ -75,11 +76,13 @@ impl State {
         }
     }
     pub fn preempt() -> bool {
-        return Self::get_global().tick % 5 == 0
+        let bundle_cap = Config::bundle_tx_cap();
+        let tick = Self::get_global().tick;
+        tick > 0 && tick % bundle_cap == 0
     }
 
     pub fn store() {
-        unsafe { Self::get_global().store() };
+        Self::get_global().store();
     }
 }
 

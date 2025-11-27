@@ -15,21 +15,25 @@ import {
   get_user_addr,
 } from "./config.js";
 
-import dotenv from 'dotenv';
+import dotenv from "dotenv";
 
 dotenv.config();
 
 export interface TxWitness {
-  msg: string,
+  msg: string;
 
-  pkx: string,
-  pky: string,
-  sigx: string,
-  sigy: string,
-  sigr: string,
+  pkx: string;
+  pky: string;
+  sigx: string;
+  sigy: string;
+  sigr: string;
 }
 
-export async function submitRawProof(pub_inputs: Array<string>, priv_inputs: Array<string>, txdata: Uint8Array) {
+export async function submitRawProof(
+  pub_inputs: Array<string>,
+  priv_inputs: Array<string>,
+  txdata: Uint8Array
+) {
   const helper = new ZkWasmServiceHelper(endpoint, "", "");
 
   let proofSubmitMode = ProofSubmitMode.Manual;
@@ -52,7 +56,8 @@ export async function submitRawProof(pub_inputs: Array<string>, priv_inputs: Arr
   ZkWasmUtil.validateContextBytes(txdata);
   let bytesFile = await ZkWasmUtil.bytesToTempFile(txdata);
 
-  let info_context =  { ...info,
+  let info_context = {
+    ...info,
     input_context: bytesFile,
     input_context_md5: ZkWasmUtil.convertToMd5(txdata),
     input_context_type: tc,
@@ -62,7 +67,10 @@ export async function submitRawProof(pub_inputs: Array<string>, priv_inputs: Arr
 
   let signature: string;
   try {
-    signature = await ZkWasmUtil.signMessage(msgString, get_user_private_account());
+    signature = await ZkWasmUtil.signMessage(
+      msgString,
+      get_user_private_account()
+    );
   } catch (e: unknown) {
     console.log("error signing message", e);
     throw "Signing proving message failesd";
@@ -77,9 +85,20 @@ export async function submitRawProof(pub_inputs: Array<string>, priv_inputs: Arr
   //console.log("response is ", response);
 }
 
-export async function submitProof(merkle: BigUint64Array, txs: Array<TxWitness>, txdata: Uint8Array) {
+export async function submitProof(
+  merkle: BigUint64Array,
+  txs: Array<TxWitness>,
+  txdata: Uint8Array
+) {
   const helper = new ZkWasmServiceHelper(endpoint, "", "");
-  const pub_inputs: Array<string> = [merkle[0], merkle[1], merkle[2], merkle[3]].map((x) => {return `${x}:i64`});
+  const pub_inputs: Array<string> = [
+    merkle[0],
+    merkle[1],
+    merkle[2],
+    merkle[3],
+  ].map((x) => {
+    return `${x}:i64`;
+  });
   const priv_inputs: Array<string> = [];
   priv_inputs.push(`${txs.length}:i64`);
   for (const tx of txs) {
@@ -89,7 +108,7 @@ export async function submitProof(merkle: BigUint64Array, txs: Array<TxWitness>,
     priv_inputs.push(`0x${tx.sigy}:bytes-packed`);
     priv_inputs.push(`0x${tx.sigr}:bytes-packed`);
     priv_inputs.push(`0x${tx.msg}:bytes-packed`);
-  };
+  }
 
   //console.log(priv_inputs);
 
@@ -113,7 +132,8 @@ export async function submitProof(merkle: BigUint64Array, txs: Array<TxWitness>,
   ZkWasmUtil.validateContextBytes(txdata);
   let bytesFile = await ZkWasmUtil.bytesToTempFile(txdata);
 
-  let info_context =  { ...info,
+  let info_context = {
+    ...info,
     input_context: bytesFile,
     input_context_md5: ZkWasmUtil.convertToMd5(txdata),
     input_context_type: tc,
@@ -123,7 +143,10 @@ export async function submitProof(merkle: BigUint64Array, txs: Array<TxWitness>,
 
   let signature: string;
   try {
-    signature = await ZkWasmUtil.signMessage(msgString, get_user_private_account());
+    signature = await ZkWasmUtil.signMessage(
+      msgString,
+      get_user_private_account()
+    );
   } catch (e: unknown) {
     console.log("error signing message", e);
     throw "Signing proving message failesd";
@@ -139,18 +162,22 @@ export async function submitProof(merkle: BigUint64Array, txs: Array<TxWitness>,
 }
 
 function timeout<T>(promise: Promise<T>, ms: number): Promise<T> {
-    const timeoutPromise = new Promise<T>((_, reject) =>
-          setTimeout(() => reject(new Error("Timeout exceeded")), ms)
-        );
-    return Promise.race([promise, timeoutPromise]);
+  const timeoutPromise = new Promise<T>((_, reject) =>
+    setTimeout(() => reject(new Error("Timeout exceeded")), ms)
+  );
+  return Promise.race([promise, timeoutPromise]);
 }
 
 function wait(ms: number): Promise<void> {
-      return new Promise(resolve => setTimeout(resolve, ms));
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-export async function submitProofWithRetry(merkle: BigUint64Array, txs: Array<TxWitness>, txdata: Uint8Array) {
-  for (let i=0; i<10; i++) {
+export async function submitProofWithRetry(
+  merkle: BigUint64Array,
+  txs: Array<TxWitness>,
+  txdata: Uint8Array
+) {
+  for (let i = 0; i < 10; i++) {
     try {
       let response = await timeout(submitProof(merkle, txs, txdata), 10000);
       return response;
@@ -165,7 +192,9 @@ export async function submitProofWithRetry(merkle: BigUint64Array, txs: Array<Tx
   process.exit(1);
 }
 
-export async function get_latest_proof(taskid: string | null): Promise<Task | null> {
+export async function get_latest_proof(
+  taskid: string | null
+): Promise<Task | null> {
   const helper = new ZkWasmServiceHelper(endpoint, "", "");
   let query = {
     md5: get_image_md5(),
@@ -177,7 +206,7 @@ export async function get_latest_proof(taskid: string | null): Promise<Task | nu
   };
   let tasks = await helper.loadTasks(query);
   if (tasks.data.length == 0) {
-    return null
+    return null;
   } else {
     return tasks.data[0];
   }

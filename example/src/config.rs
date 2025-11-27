@@ -18,4 +18,8 @@ impl Config {
     pub fn autotick() -> bool {
         true
     }
+
+    pub fn bundle_tx_cap() -> u64 {
+        64
+    }
 }
